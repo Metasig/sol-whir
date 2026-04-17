@@ -50,52 +50,53 @@ library EVMFs {
         return res;
     }
 
-    function squeezeScalars1(bytes32 state) external pure returns (BN254.ScalarField) {
-        return BN254.ScalarField.wrap(uint256(hash(state)));
+    /// @notice Squeeze a single scalar challenge.  Returns the advanced state
+    ///         alongside the challenge so callers can keep the chain going.
+    function squeezeScalars1(bytes32 state) external pure returns (bytes32 newState, BN254.ScalarField scalar) {
+        newState = hash(state);
+        scalar = BN254.ScalarField.wrap(uint256(newState));
     }
 
-    // @dev used when generating stir challenges, we want values in the range [0, max]
-    // those values are from the scalar field
+    /// @notice Squeeze `n` ranged challenges (used by stir).  State advances
+    ///         to the last challenge in the chain.
     function squeezeRangedUints(bytes32 state, uint256 n, uint256 max)
         external
         pure
-        returns (uint256[] memory challenges)
+        returns (bytes32 newState, uint256[] memory challenges)
     {
+        challenges = new uint256[](n);
+        if (n == 0) return (state, challenges);
         assembly {
-            // initialize challenges array
-            challenges := mload(0x40)
-            mstore(challenges, n)
             let challengesStart := add(challenges, 0x20)
-
-            // the first challenge will be computed from the state
             let challenge := state
 
             for { let i := 0 } lt(i, n) { i := add(i, 1) } {
                 mstore(0x00, challenge)
                 challenge := keccak256(0x00, 0x20)
-                let toStore := modChallenge(challenge, max)
-                mstore(add(challengesStart, mul(0x20, i)), toStore)
+                let modR := mod(challenge, R_MOD)
+                mstore(add(challengesStart, mul(0x20, i)), mod(modR, max))
             }
 
-            // update free mem ptr
-            mstore(0x40, add(challengesStart, mul(0x20, n)))
-
-            function modChallenge(chall, m) -> value {
-                let modR := mod(chall, R_MOD)
-                value := mod(modR, m)
-            }
+            newState := challenge
         }
     }
 
-    function squeezeScalars(bytes32 state, uint32 n) external pure returns (BN254.ScalarField[] memory) {
-        BN254.ScalarField[] memory challenges = new BN254.ScalarField[](n);
+    /// @notice Squeeze `n` scalar challenges.  State advances to the last
+    ///         challenge in the chain.
+    function squeezeScalars(bytes32 state, uint32 n)
+        external
+        pure
+        returns (bytes32 newState, BN254.ScalarField[] memory challenges)
+    {
+        challenges = new BN254.ScalarField[](n);
+        if (n == 0) return (state, challenges);
         bytes32 challengeBytes = hash(state);
         challenges[0] = BN254.ScalarField.wrap(uint256(challengeBytes));
         for (uint32 i = 1; i < n; i++) {
             challengeBytes = hash(challengeBytes);
             challenges[i] = BN254.ScalarField.wrap(uint256(challengeBytes));
         }
-        return (challenges);
+        newState = challengeBytes;
     }
 
     function bytesToScalar(bytes calldata scalar) private pure returns (BN254.ScalarField) {

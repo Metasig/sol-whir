@@ -63,7 +63,8 @@ library Verifier {
             EVMFs.nextScalars(transcript, cur, uint128(1) << config.finalSumcheckRounds);
 
         // get final random index challenges
-        uint256[] memory finalRandomnessIndexes =
+        uint256[] memory finalRandomnessIndexes;
+        (state, finalRandomnessIndexes) =
             EVMFs.squeezeRangedUints(state, config.finalQueries, domainSize / (1 << config.foldingFactor));
         LibSort.sort(finalRandomnessIndexes);
         LibSort.uniquifySorted(finalRandomnessIndexes);

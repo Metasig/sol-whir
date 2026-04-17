@@ -33,7 +33,7 @@ library VerifierUtils {
         BN254.ScalarField[] memory oodAnswers = new BN254.ScalarField[](commitmentOodSamples);
         (cur, state, root) = EVMFs.nextBytes32(transcript, cur);
         if (commitmentOodSamples > 0) {
-            (oodPoints) = EVMFs.squeezeScalars(state, commitmentOodSamples);
+            (state, oodPoints) = EVMFs.squeezeScalars(state, commitmentOodSamples);
             (cur, state, oodAnswers) = EVMFs.nextScalars(transcript, cur, commitmentOodSamples);
         }
         return (cur, state, root, oodPoints, oodAnswers);
@@ -75,7 +75,8 @@ library VerifierUtils {
         (cur, state, curRoot, parsedCommitmentOodPoints, parsedCommitmentOodAnswers) =
             parseCommitment(config.commitmentOodSamples, transcript, cur);
 
-        BN254.ScalarField combinationRandomnessGen = EVMFs.squeezeScalars1(state);
+        BN254.ScalarField combinationRandomnessGen;
+        (state, combinationRandomnessGen) = EVMFs.squeezeScalars1(state);
 
         BN254.ScalarField[] memory initialCombinationRandomness =
             Utils.expandRandomness(combinationRandomnessGen, parsedCommitmentOodPoints.length + statementPointsLength);
@@ -135,17 +136,19 @@ library VerifierUtils {
 
             if (nOodSamples > 0) {
                 if (nOodSamples == 1) {
-                    oodPoints[0] = EVMFs.squeezeScalars1(state);
+                    BN254.ScalarField oodPoint0;
+                    (state, oodPoint0) = EVMFs.squeezeScalars1(state);
+                    oodPoints[0] = oodPoint0;
                     (cur, state, oodAnswers) = EVMFs.nextScalars1(transcript, cur);
                 } else {
-                    (oodPoints) = EVMFs.squeezeScalars(state, roundParameters.oodSamples);
+                    (state, oodPoints) = EVMFs.squeezeScalars(state, roundParameters.oodSamples);
                     (cur, state, oodAnswers) = EVMFs.nextScalars(transcript, cur, roundParameters.oodSamples);
                 }
             }
 
             // get the challenge indexes, which we sort and uniquify
             // we use them to then check that merkle proof is correct
-            stirChallengeIndexes =
+            (state, stirChallengeIndexes) =
                 EVMFs.squeezeRangedUints(state, roundParameters.numQueries, curDomainSize / (1 << config.foldingFactor));
             LibSort.sort(stirChallengeIndexes);
             LibSort.uniquifySorted(stirChallengeIndexes);
@@ -167,7 +170,7 @@ library VerifierUtils {
             // we need first to do an evaluation and get the "generator" for the randomness vector that we will compute
             claimedSum = Sumcheck.evaluateAtPoint1_3(e0, e1, e2, randomness);
 
-            combinationRandomnessGen = EVMFs.squeezeScalars1(state);
+            (state, combinationRandomnessGen) = EVMFs.squeezeScalars1(state);
             combinationRandomness = Utils.expandRandomness(
                 combinationRandomnessGen, stirChallengeIndexes.length + roundParameters.oodSamples
             );

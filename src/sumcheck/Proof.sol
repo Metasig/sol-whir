@@ -52,8 +52,10 @@ library Sumcheck {
             (cur, state, e0, e1, e2) = EVMFs.nextScalars3(transcript, cur);
 
             assembly ("memory-safe") {
-                // get the single randomness value from squeezing state
-                let foldingRandomnessSingle := squeezeScalars1(state)
+                // squeeze the single randomness value from state AND advance
+                // state to that hash (Merkle-Damgård chain).
+                let foldingRandomnessSingle := squeezeScalars1AndAdvance(state)
+                state := foldingRandomnessSingle
                 let e0_add_e1 := addmod(e0, e1, R_MOD)
 
                 // ensure that they are equal, otherwise revert
@@ -69,7 +71,7 @@ library Sumcheck {
                 let ptrPoint := sub(ptrLastElementPoint, mul(0x20, i))
                 mstore(ptrPoint, foldingRandomnessSingle)
 
-                function squeezeScalars1(s) -> scalar {
+                function squeezeScalars1AndAdvance(s) -> scalar {
                     mstore(0x00, s)
                     scalar := keccak256(0x00, 0x20)
                 }
