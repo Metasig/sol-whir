@@ -3,8 +3,17 @@ pragma solidity ^0.8.20;
 
 import {BN254} from "solidity-bn254/BN254.sol";
 
-/// @notice Provides fs utilities
-/// @dev API slightly differs from what has been implemented on the whir side
+/// @notice Fiat-Shamir utilities matching `repos/whir-evm/src/fs_utils.rs`.
+///
+/// Both absorb (`next*`) and squeeze (`squeeze*`) operations chain the prior
+/// state into every step:
+///
+///     absorb:  newState = keccak256(state || data)
+///     squeeze: c_0 = keccak256(state); c_i = keccak256(c_{i-1});
+///              newState = c_{n-1}
+///
+/// This Merkle-Damgård chain keeps the full transcript history mixed into
+/// the state and ensures consecutive squeezes never alias.
 library EVMFs {
     uint256 public constant R_MOD = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
@@ -13,12 +22,15 @@ library EVMFs {
         pure
         returns (uint256, bytes32)
     {
+        // Squeeze the PoW challenge from the current state and advance state
+        // to that challenge — matches the squeeze rule.
         bytes32 challenge = hash(state);
         bytes8 nonce = bytes8(transcript[cur:cur + 8]);
-        state = hash8Bytes(nonce);
         bytes32 res = hashChallengeAndNonce(challenge, nonce);
-        cur += 8;
         require(uint256(res) < uint256(1) << (256 - powBits));
+        // Now absorb the 8-byte nonce into the (post-squeeze) state.
+        state = chain8Bytes(challenge, nonce);
+        cur += 8;
         return (cur, state);
     }
 
@@ -32,11 +44,14 @@ library EVMFs {
         return res;
     }
 
-    function hash8Bytes(bytes8 value) private pure returns (bytes32) {
+    /// @dev keccak256(prevState || nonce)  — Merkle-Damgård absorb of the
+    ///      8-byte nonce after a squeeze that produced `prevState`.
+    function chain8Bytes(bytes32 prevState, bytes8 nonce) private pure returns (bytes32) {
         bytes32 res;
         assembly ("memory-safe") {
-            mstore(0x00, value)
-            res := keccak256(0x00, 0x8)
+            mstore(0x00, prevState)
+            mstore(0x20, nonce)
+            res := keccak256(0x00, 0x28)
         }
         return res;
     }
@@ -46,6 +61,17 @@ library EVMFs {
         assembly ("memory-safe") {
             mstore(0x00, value)
             res := keccak256(0x00, 0x20)
+        }
+        return res;
+    }
+
+    /// @dev keccak256(prevState || data) — generic Merkle-Damgård absorb.
+    function chain(bytes32 prevState, bytes32 data) private pure returns (bytes32) {
+        bytes32 res;
+        assembly ("memory-safe") {
+            mstore(0x00, prevState)
+            mstore(0x20, data)
+            res := keccak256(0x00, 0x40)
         }
         return res;
     }
@@ -103,70 +129,102 @@ library EVMFs {
         return BN254.ScalarField.wrap(uint256(bytes32(scalar)));
     }
 
-    // @notice Outputs next transcript bytes
-    function nextBytes32(bytes calldata transcript, uint256 cur) external pure returns (uint256, bytes32, bytes32) {
-        return (cur + 32, hash(bytes32(transcript[cur:cur + 32])), bytes32(transcript[cur:cur + 32]));
-    }
-
-    // @notice Outputs next transcript bytes
-    function nextBytes(bytes calldata transcript, uint256 cur, uint128 n)
+    /// @notice Outputs next 32-byte chunk and folds it into the chained state.
+    function nextBytes32(bytes calldata transcript, uint256 cur, bytes32 state)
         external
         pure
-        returns (uint256, bytes32, bytes memory)
+        returns (uint256 curNew, bytes32 newState, bytes32 value)
     {
-        return (cur + n, keccak256(transcript[cur:cur + n]), transcript[cur:cur + n]);
+        value = bytes32(transcript[cur:cur + 32]);
+        newState = chain(state, value);
+        curNew = cur + 32;
     }
 
-    // @notice BN254.ScalarField elements are serialized into 32 bytes array
-    function nextScalars1(bytes calldata transcript, uint256 cur)
+    /// @notice Outputs next `n` bytes and folds them into the chained state.
+    function nextBytes(bytes calldata transcript, uint256 cur, uint128 n, bytes32 state)
         external
         pure
-        returns (uint256, bytes32, BN254.ScalarField[] memory)
+        returns (uint256 curNew, bytes32 newState, bytes memory data)
+    {
+        data = transcript[cur:cur + n];
+        // chain(state, keccak256(data))-equivalent via raw concat
+        bytes memory buf = bytes.concat(abi.encodePacked(state), data);
+        newState = keccak256(buf);
+        curNew = cur + n;
+    }
+
+    /// @notice Read one scalar from the transcript and chain into state.
+    function nextScalars1(bytes calldata transcript, uint256 cur, bytes32 state)
+        external
+        pure
+        returns (uint256 curNew, bytes32 newState, BN254.ScalarField[] memory)
     {
         BN254.ScalarField[] memory res = new BN254.ScalarField[](1);
         res[0] = bytesToScalar(transcript[cur:cur + 32]);
 
-        return (cur + 32, hash(bytes32(transcript[cur:cur + 32])), res);
+        newState = chain(state, bytes32(transcript[cur:cur + 32]));
+        curNew = cur + 32;
+        return (curNew, newState, res);
     }
 
-    // @notice BN254.ScalarField elements are serialized into 32 bytes array
-    function nextScalars3(bytes memory transcript, uint256 cur)
+    /// @notice Read three scalars (one sumcheck round-poly triple) and chain
+    ///         them as a SINGLE 96-byte block into state.
+    function nextScalars3(bytes memory transcript, uint256 cur, bytes32 state)
         external
         pure
-        returns (uint256 curNew, bytes32 state, BN254.ScalarField val1, BN254.ScalarField val2, BN254.ScalarField val3)
+        returns (uint256 curNew, bytes32 newState, BN254.ScalarField val1, BN254.ScalarField val2, BN254.ScalarField val3)
     {
-        assembly {
+        assembly ("memory-safe") {
             let bytesPtr := add(transcript, 0x20)
             bytesPtr := add(bytesPtr, cur)
             curNew := add(cur, 96)
-            state := keccak256(bytesPtr, 0x60)
+
+            // Build [state || 96 bytes of transcript] in scratch+freemem and hash.
+            // Use the free memory pointer as a small buffer of length 128.
+            let buf := mload(0x40)
+            mstore(buf, state)
+            mstore(add(buf, 0x20), mload(bytesPtr))
+            mstore(add(buf, 0x40), mload(add(bytesPtr, 0x20)))
+            mstore(add(buf, 0x60), mload(add(bytesPtr, 0x40)))
+            newState := keccak256(buf, 0x80)
+
             val1 := mod(mload(bytesPtr), R_MOD)
             val2 := mod(mload(add(bytesPtr, 0x20)), R_MOD)
             val3 := mod(mload(add(bytesPtr, 0x40)), R_MOD)
         }
     }
 
-    function nextScalars(bytes memory transcript, uint256 cur, uint128 n)
+    /// @notice Read `n` scalars and chain the [state || n*32 bytes] block into state.
+    function nextScalars(bytes memory transcript, uint256 cur, uint128 n, bytes32 state)
         external
         pure
-        returns (uint256 newCur, bytes32 state, BN254.ScalarField[] memory scalars)
+        returns (uint256 newCur, bytes32 newState, BN254.ScalarField[] memory scalars)
     {
         scalars = new BN254.ScalarField[](n);
-        assembly {
-            // pointer to the scalar array
+        assembly ("memory-safe") {
             let scalarsPtr := add(scalars, 0x20)
-            // pointer to transcript + skip cur bytes
             let transcriptPtr := add(add(transcript, 0x20), cur)
             for { let i := 0 } lt(i, n) { i := add(i, 1) } {
-                // store the current scalar in the scalarsPtr position
-                // take scalar mod R_MOD
                 mstore(scalarsPtr, mod(mload(transcriptPtr), R_MOD))
-                // update scalars and transcript pointers
                 scalarsPtr := add(scalarsPtr, 0x20)
                 transcriptPtr := add(transcriptPtr, 0x20)
             }
             newCur := add(cur, mul(n, 32))
-            state := keccak256(add(add(transcript, 0x20), cur), mul(n, 0x20))
+
+            // Build [state || n*32 bytes] in a fresh buffer and hash.
+            let dataLen := mul(n, 0x20)
+            let bufLen := add(0x20, dataLen)
+            let buf := mload(0x40)
+            mstore(buf, state)
+            // copy n*32 bytes from transcript[cur..] into buf+0x20
+            let src := add(add(transcript, 0x20), cur)
+            let dst := add(buf, 0x20)
+            for { let off := 0 } lt(off, dataLen) { off := add(off, 0x20) } {
+                mstore(add(dst, off), mload(add(src, off)))
+            }
+            newState := keccak256(buf, bufLen)
+            // bump the free memory pointer past our scratch buffer
+            mstore(0x40, add(buf, bufLen))
         }
     }
 }

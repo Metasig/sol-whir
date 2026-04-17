@@ -49,7 +49,7 @@ library Sumcheck {
         foldingRandomnessPoint = new BN254.ScalarField[](nRounds);
 
         for (uint256 i = 0; i < nRounds;) {
-            (cur, state, e0, e1, e2) = EVMFs.nextScalars3(transcript, cur);
+            (cur, state, e0, e1, e2) = EVMFs.nextScalars3(transcript, cur, state);
 
             assembly ("memory-safe") {
                 // squeeze the single randomness value from state AND advance

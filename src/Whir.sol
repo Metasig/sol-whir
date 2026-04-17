@@ -60,7 +60,7 @@ library Verifier {
 
         BN254.ScalarField[] memory finalCoefficientsValues;
         (cur, state, finalCoefficientsValues) =
-            EVMFs.nextScalars(transcript, cur, uint128(1) << config.finalSumcheckRounds);
+            EVMFs.nextScalars(transcript, cur, uint128(1) << config.finalSumcheckRounds, state);
 
         // get final random index challenges
         uint256[] memory finalRandomnessIndexes;

@@ -31,10 +31,10 @@ library VerifierUtils {
 
         BN254.ScalarField[] memory oodPoints = new BN254.ScalarField[](commitmentOodSamples);
         BN254.ScalarField[] memory oodAnswers = new BN254.ScalarField[](commitmentOodSamples);
-        (cur, state, root) = EVMFs.nextBytes32(transcript, cur);
+        (cur, state, root) = EVMFs.nextBytes32(transcript, cur, state);
         if (commitmentOodSamples > 0) {
             (state, oodPoints) = EVMFs.squeezeScalars(state, commitmentOodSamples);
-            (cur, state, oodAnswers) = EVMFs.nextScalars(transcript, cur, commitmentOodSamples);
+            (cur, state, oodAnswers) = EVMFs.nextScalars(transcript, cur, commitmentOodSamples, state);
         }
         return (cur, state, root, oodPoints, oodAnswers);
     }
@@ -129,7 +129,7 @@ library VerifierUtils {
         for (uint256 r = 0; r < config.roundParameters.length; r++) {
             bytes32 newRoot;
             RoundParameters memory roundParameters = config.roundParameters[r];
-            (cur, state, newRoot) = EVMFs.nextBytes32(transcript, cur);
+            (cur, state, newRoot) = EVMFs.nextBytes32(transcript, cur, state);
             uint128 nOodSamples = roundParameters.oodSamples;
             BN254.ScalarField[] memory oodPoints = new BN254.ScalarField[](nOodSamples);
             BN254.ScalarField[] memory oodAnswers = new BN254.ScalarField[](nOodSamples);
@@ -139,10 +139,11 @@ library VerifierUtils {
                     BN254.ScalarField oodPoint0;
                     (state, oodPoint0) = EVMFs.squeezeScalars1(state);
                     oodPoints[0] = oodPoint0;
-                    (cur, state, oodAnswers) = EVMFs.nextScalars1(transcript, cur);
+                    (cur, state, oodAnswers) = EVMFs.nextScalars1(transcript, cur, state);
                 } else {
                     (state, oodPoints) = EVMFs.squeezeScalars(state, roundParameters.oodSamples);
-                    (cur, state, oodAnswers) = EVMFs.nextScalars(transcript, cur, roundParameters.oodSamples);
+                    (cur, state, oodAnswers) =
+                        EVMFs.nextScalars(transcript, cur, roundParameters.oodSamples, state);
                 }
             }
 
